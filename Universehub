@@ -1,0 +1,908 @@
+--[[
+    AZURE ESP HUB  |  Luau / Roblox
+    Tema azul e preto, abas, animações, Mobile + PC
+
+    Funções: Player ESP, Distance ESP, Item ESP, Large Buttons,
+    Mobile Navigation, UI Scale, Theme Changer, Close Button,
+    Context Menus (segurar / clique direito) e Dropdowns.
+
+    Uso em executor:
+        loadstring(game:HttpGet("SEU_LINK_RAW_AQUI"))()
+    Atalho no PC: RightShift mostra/esconde o painel.
+]]
+
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local UIS          = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace    = game:GetService("Workspace")
+local LP           = Players.LocalPlayer
+
+local ENV = (getgenv and getgenv()) or _G
+if ENV.AzurePanelUnload then pcall(ENV.AzurePanelUnload) end
+
+---------------------------------------------------------------------
+-- Container (gethui > CoreGui > PlayerGui)
+---------------------------------------------------------------------
+local function getContainer()
+    local ok, ui = pcall(function() return gethui and gethui() end)
+    if ok and ui then return ui end
+    local ok2, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok2 and cg then
+        local probe = Instance.new("Folder")
+        local ok3 = pcall(function() probe.Parent = cg end)
+        probe:Destroy()
+        if ok3 then return cg end
+    end
+    return LP:WaitForChild("PlayerGui")
+end
+
+---------------------------------------------------------------------
+-- Temas
+---------------------------------------------------------------------
+local C = Color3.fromRGB
+local Themes = {
+    ["Azul e Preto"] = {bg=C(7,9,16),  top=C(10,14,28), panel=C(14,19,36), off=C(35,44,70), stroke=C(30,60,130), accent=C(36,120,255), text=C(235,241,255), sub=C(130,150,190)},
+    ["Ciano"]        = {bg=C(6,11,16), top=C(9,17,26),  panel=C(13,24,36), off=C(34,56,72), stroke=C(0,80,110),   accent=C(0,205,255),  text=C(232,248,255), sub=C(125,160,180)},
+    ["Roxo"]         = {bg=C(10,8,18), top=C(16,12,30), panel=C(22,17,40), off=C(45,38,75), stroke=C(70,40,130),  accent=C(150,90,255), text=C(244,238,255), sub=C(160,145,195)},
+    ["Vermelho"]     = {bg=C(14,7,9),  top=C(24,10,14), panel=C(32,15,20), off=C(70,38,44), stroke=C(120,30,45),  accent=C(255,70,90),  text=C(255,236,238), sub=C(190,140,148)},
+    ["Verde"]        = {bg=C(6,13,10), top=C(9,22,16),  panel=C(13,30,22), off=C(36,66,52), stroke=C(20,100,60),  accent=C(40,220,120), text=C(232,255,242), sub=C(130,185,155)},
+}
+local ThemeNames = {"Azul e Preto", "Ciano", "Roxo", "Vermelho", "Verde"}
+
+local ColorOptions = {
+    ["Vermelho"] = C(255,60,60), ["Verde"] = C(60,255,120), ["Amarelo"] = C(255,225,60),
+    ["Branco"] = C(255,255,255), ["Rosa"] = C(255,90,200),
+}
+local ColorNames = {"Tema", "Vermelho", "Verde", "Amarelo", "Branco", "Rosa"}
+local FilterNames = {"Ferramentas", "Interagíveis", "Todos"}
+
+---------------------------------------------------------------------
+-- Configuração
+---------------------------------------------------------------------
+local vp = (Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+local autoScale = math.clamp(math.min(vp.X / 500, vp.Y / 330, 1), 0.6, 1)
+
+local Cfg = {
+    PlayerESP   = false,
+    DistanceESP = false,
+    ItemESP     = false,
+    ShowNames   = true,
+    TeamCheck   = false,
+    TeamColor   = false,
+    ESPColor    = "Tema",
+    ItemFilter  = "Ferramentas",
+    MaxDist     = 1000,
+    FillTrans   = 0.6,
+    TextSize    = 14,
+    Scale       = autoScale,
+    Large       = false,
+    NavBottom   = UIS.TouchEnabled and not UIS.KeyboardEnabled,
+    Theme       = "Azul e Preto",
+}
+local Defaults = {}
+for k, v in pairs(Cfg) do Defaults[k] = v end
+
+local Hidden, Focus = {}, nil
+local MAX_ITEMS = 250
+local unloaded = false
+
+local Conns = {}
+local function On(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(Conns, c)
+    return c
+end
+
+---------------------------------------------------------------------
+-- Helpers de UI
+---------------------------------------------------------------------
+local function T() return Themes[Cfg.Theme] end
+
+local function tween(o, props, t)
+    TweenService:Create(o, TweenInfo.new(t or 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+local function new(cls, props, parent)
+    local o = Instance.new(cls)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local Container = getContainer()
+local ESPFolder = new("Folder", {Name = "AzureESPFolder"}, Container)
+local Gui = new("ScreenGui", {
+    Name = "AzureESPHub", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999,
+}, nil)
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(Gui) end end)
+Gui.Parent = Container
+
+local Themed, Rows, Texts = {}, {}, {}
+local Binders, AllRefreshers = {}, {}
+local Hooks = {}
+local order = 0
+
+local function th(inst, prop, key)
+    table.insert(Themed, {inst, prop, key})
+    inst[prop] = T()[key]
+    return inst
+end
+
+local function bind(key, fn)
+    Binders[key] = Binders[key] or {}
+    table.insert(Binders[key], fn)
+    table.insert(AllRefreshers, fn)
+end
+
+local function Set(key, val)
+    Cfg[key] = val
+    if Binders[key] then for _, f in ipairs(Binders[key]) do f() end end
+    if Hooks[key] then Hooks[key](val) end
+end
+
+local function applyTheme(name)
+    Cfg.Theme = name
+    local t = T()
+    for i = #Themed, 1, -1 do
+        local it = Themed[i]
+        if not it[1]:IsDescendantOf(Gui) then
+            table.remove(Themed, i)
+        else
+            tween(it[1], {[it[2]] = t[it[3]]}, 0.25)
+        end
+    end
+    for _, f in ipairs(AllRefreshers) do pcall(f) end
+end
+
+local function corner(p, r) return new("UICorner", {CornerRadius = UDim.new(0, r)}, p) end
+local function stroke(p)
+    local s = new("UIStroke", {Thickness = 1, Transparency = 0.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, p)
+    th(s, "Color", "stroke")
+    return s
+end
+
+local function Label(parent, text, size, colorKey, xAlign, font)
+    local l = new("TextLabel", {
+        BackgroundTransparency = 1, Text = text, Font = font or Enum.Font.GothamMedium,
+        TextSize = size, TextXAlignment = xAlign or Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, parent)
+    th(l, "TextColor3", colorKey or "text")
+    table.insert(Texts, {l, size})
+    return l
+end
+
+local function Row(parent, h, cls)
+    order += 1
+    local r = new(cls or "Frame", {Size = UDim2.new(1, 0, 0, h), LayoutOrder = order, BorderSizePixel = 0}, parent)
+    if cls == "TextButton" then r.Text = ""; r.AutoButtonColor = false end
+    th(r, "BackgroundColor3", "panel")
+    corner(r, 8)
+    stroke(r)
+    table.insert(Rows, {r, h})
+    return r
+end
+
+local function applyLarge()
+    local m = Cfg.Large and 1.3 or 1
+    for i = #Rows, 1, -1 do
+        local e = Rows[i]
+        if not e[1].Parent then table.remove(Rows, i)
+        else e[1].Size = UDim2.new(1, 0, 0, math.floor(e[2] * m)) end
+    end
+    for i = #Texts, 1, -1 do
+        local e = Texts[i]
+        if not e[1].Parent then table.remove(Texts, i)
+        else e[1].TextSize = e[2] + (Cfg.Large and 2 or 0) end
+    end
+end
+
+---------------------------------------------------------------------
+-- Toast
+---------------------------------------------------------------------
+local function Toast(text)
+    local t = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -18),
+        AutomaticSize = Enum.AutomaticSize.XY, Text = text, Font = Enum.Font.GothamMedium,
+        TextSize = 14, BorderSizePixel = 0, ZIndex = 20, BackgroundTransparency = 1, TextTransparency = 1,
+    }, Gui)
+    th(t, "BackgroundColor3", "panel"); th(t, "TextColor3", "text")
+    corner(t, 8)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8)}, t)
+    tween(t, {BackgroundTransparency = 0.05, TextTransparency = 0}, 0.2)
+    task.delay(2, function()
+        if t.Parent then
+            tween(t, {BackgroundTransparency = 1, TextTransparency = 1}, 0.3)
+            task.delay(0.35, function() t:Destroy() end)
+        end
+    end)
+end
+
+---------------------------------------------------------------------
+-- Janela principal
+---------------------------------------------------------------------
+local Main = new("CanvasGroup", {
+    Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(470, 310), BorderSizePixel = 0, GroupTransparency = 1,
+}, Gui)
+th(Main, "BackgroundColor3", "bg")
+corner(Main, 12)
+local mainStroke = new("UIStroke", {Thickness = 1.5, Transparency = 0.2}, Main)
+th(mainStroke, "Color", "accent")
+local UIScaleObj = new("UIScale", {Scale = Cfg.Scale}, Main)
+
+local Top = new("Frame", {Size = UDim2.new(1, 0, 0, 38), BorderSizePixel = 0}, Main)
+th(Top, "BackgroundColor3", "top")
+local title = Label(Top, "AZURE  ESP HUB", 15, "accent", nil, Enum.Font.GothamBold)
+title.Position = UDim2.fromOffset(14, 0); title.Size = UDim2.new(1, -90, 1, 0)
+
+local function TopButton(text, xOff, color)
+    local b = new("TextButton", {
+        Text = text, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1, 1, 1),
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, xOff, 0.5, 0),
+        Size = UDim2.fromOffset(30, 26), BorderSizePixel = 0, AutoButtonColor = true,
+    }, Top)
+    corner(b, 6)
+    if color then b.BackgroundColor3 = color else th(b, "BackgroundColor3", "off") end
+    return b
+end
+local CloseBtn = TopButton("X", -8, C(220, 50, 70))
+local MinBtn   = TopButton("-", -44)
+
+local Body = new("Frame", {Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38), BackgroundTransparency = 1}, Main)
+
+local Nav = new("Frame", {BorderSizePixel = 0}, Body)
+th(Nav, "BackgroundColor3", "top")
+new("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)}, Nav)
+local NavLayout = new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center}, Nav)
+
+local Pages = new("Frame", {BackgroundTransparency = 1, ClipsDescendants = true}, Body)
+
+local Tabs = {}
+local function selectTab(name)
+    for _, t in ipairs(Tabs) do
+        local on = t.name == name
+        if on and not t.page.Visible then
+            t.page.Position = UDim2.fromOffset(0, 12)
+            t.page.Visible = true
+            tween(t.page, {Position = UDim2.fromOffset(0, 0)}, 0.2)
+        elseif not on then
+            t.page.Visible = false
+        end
+        tween(t.btn, {BackgroundColor3 = on and T().accent or T().panel, TextColor3 = on and Color3.new(1, 1, 1) or T().sub}, 0.15)
+    end
+    Cfg._tab = name
+end
+table.insert(AllRefreshers, function() if Cfg._tab then selectTab(Cfg._tab) end end)
+
+local function NewTab(name)
+    local btn = new("TextButton", {
+        Text = name, Font = Enum.Font.GothamBold, TextSize = 13, BorderSizePixel = 0,
+        AutoButtonColor = false, LayoutOrder = #Tabs + 1,
+    }, Nav)
+    corner(btn, 8)
+    local page = new("ScrollingFrame", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        CanvasSize = UDim2.new(), Visible = false, ScrollingDirection = Enum.ScrollingDirection.Y,
+    }, Pages)
+    th(page, "ScrollBarImageColor3", "accent")
+    new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+    new("UIPadding", {PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 4)}, page)
+    table.insert(Tabs, {name = name, btn = btn, page = page})
+    btn.Activated:Connect(function() selectTab(name) end)
+    return page
+end
+
+local function layoutNav()
+    local n, m = #Tabs, Cfg.Large and 1.3 or 1
+    if Cfg.NavBottom then
+        local h = math.floor(42 * m)
+        Nav.Size = UDim2.new(1, 0, 0, h); Nav.Position = UDim2.new(0, 0, 1, -h)
+        NavLayout.FillDirection = Enum.FillDirection.Horizontal
+        for _, t in ipairs(Tabs) do t.btn.Size = UDim2.new(1 / n, -4, 1, 0) end
+        Pages.Position = UDim2.fromOffset(6, 6); Pages.Size = UDim2.new(1, -12, 1, -h - 12)
+    else
+        local w = 104
+        Nav.Size = UDim2.new(0, w, 1, 0); Nav.Position = UDim2.fromOffset(0, 0)
+        NavLayout.FillDirection = Enum.FillDirection.Vertical
+        for _, t in ipairs(Tabs) do t.btn.Size = UDim2.new(1, 0, 0, math.floor(36 * m)) end
+        Pages.Position = UDim2.fromOffset(w + 6, 6); Pages.Size = UDim2.new(1, -w - 12, 1, -12)
+    end
+end
+
+---------------------------------------------------------------------
+-- Menu de contexto
+---------------------------------------------------------------------
+local ctxLayer = new("TextButton", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+    Visible = false, ZIndex = 10,
+}, Gui)
+local ctxFrame = new("Frame", {Size = UDim2.fromOffset(200, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0}, ctxLayer)
+th(ctxFrame, "BackgroundColor3", "panel")
+corner(ctxFrame, 10); stroke(ctxFrame)
+local ctxScale = new("UIScale", {Scale = Cfg.Scale}, ctxFrame)
+new("UIListLayout", {Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder}, ctxFrame)
+new("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)}, ctxFrame)
+
+local function closeCtx()
+    ctxLayer.Visible = false
+    for _, c in ipairs(ctxFrame:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+end
+ctxLayer.Activated:Connect(closeCtx)
+
+local function openCtx(anchor, items)
+    closeCtx()
+    for i, it in ipairs(items) do
+        local b = new("TextButton", {
+            Size = UDim2.new(1, 0, 0, 34), Text = it[1], Font = Enum.Font.GothamMedium, TextSize = 14,
+            BorderSizePixel = 0, AutoButtonColor = true, LayoutOrder = i,
+        }, ctxFrame)
+        th(b, "BackgroundColor3", "off"); th(b, "TextColor3", "text")
+        corner(b, 6)
+        b.Activated:Connect(function() closeCtx(); task.defer(it[2]) end)
+    end
+    ctxLayer.Visible = true
+    local s = Cfg.Scale
+    local w, h = 200 * s, (#items * 37 + 10) * s
+    local ap, asz = anchor.AbsolutePosition, anchor.AbsoluteSize
+    local sx, sy = Gui.AbsoluteSize.X, Gui.AbsoluteSize.Y
+    local x = math.clamp(ap.X + asz.X * 0.5 - w * 0.5, 6, math.max(6, sx - w - 6))
+    local y = ap.Y + asz.Y + 4
+    if y + h > sy - 6 then y = math.max(6, ap.Y - h - 4) end
+    ctxFrame.Position = UDim2.fromOffset(x, y)
+end
+
+-- clique / segurar (toque) / clique direito (mouse)
+local function attachPress(btn, onClick, onHold)
+    local id, held, start = 0, false, Vector3.zero
+    btn.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton2 then
+            held = true; onHold(); return
+        end
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            id += 1; local my = id
+            held = false; start = i.Position
+            task.delay(0.45, function()
+                if id == my and not held and (i.Position - start).Magnitude < 12 then
+                    held = true; onHold()
+                end
+            end)
+        end
+    end)
+    btn.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            id += 1
+            if not held and (i.Position - start).Magnitude < 12 then onClick() end
+            held = false
+        end
+    end)
+end
+
+---------------------------------------------------------------------
+-- Widgets
+---------------------------------------------------------------------
+local function Toggle(page, label, key, extra)
+    local row = Row(page, 40, "TextButton")
+    local l = Label(row, label, 14)
+    l.Position = UDim2.fromOffset(12, 0); l.Size = UDim2.new(1, -72, 1, 0)
+    local sw = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(44, 22), BorderSizePixel = 0}, row)
+    corner(sw, 11)
+    local knob = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0}, sw)
+    corner(knob, 8)
+    local function refresh()
+        local on = Cfg[key]
+        tween(sw, {BackgroundColor3 = on and T().accent or T().off}, 0.15)
+        tween(knob, {Position = on and UDim2.new(0, 25, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)}, 0.15)
+    end
+    bind(key, refresh); refresh()
+    attachPress(row, function() Set(key, not Cfg[key]) end, function()
+        local items = {
+            {"Alternar", function() Set(key, not Cfg[key]) end},
+            {"Restaurar padrão", function() Set(key, Defaults[key]) end},
+        }
+        for _, e in ipairs(extra or {}) do table.insert(items, e) end
+        openCtx(row, items)
+    end)
+    return row
+end
+
+local function Slider(page, label, key, mn, mx, step, fmt)
+    fmt = fmt or tostring
+    local row = Row(page, 56)
+    local l = Label(row, label, 14)
+    l.Position = UDim2.fromOffset(12, 4); l.Size = UDim2.new(0.65, -12, 0, 22)
+    local v = Label(row, "", 14, "accent", Enum.TextXAlignment.Right)
+    v.Position = UDim2.new(0.65, 0, 0, 4); v.Size = UDim2.new(0.35, -12, 0, 22)
+    local bar = new("Frame", {Position = UDim2.new(0, 12, 1, -20), Size = UDim2.new(1, -24, 0, 6), BorderSizePixel = 0}, row)
+    corner(bar, 3); th(bar, "BackgroundColor3", "off")
+    local fill = new("Frame", {Size = UDim2.fromScale(0, 1), BorderSizePixel = 0}, bar)
+    corner(fill, 3); th(fill, "BackgroundColor3", "accent")
+    local knob = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0}, bar)
+    corner(knob, 8)
+    local hit = new("TextButton", {BackgroundTransparency = 1, Text = "", Position = UDim2.new(0, 0, 1, -36), Size = UDim2.new(1, 0, 0, 36)}, row)
+
+    local function refresh()
+        local p = (Cfg[key] - mn) / (mx - mn)
+        fill.Size = UDim2.fromScale(p, 1)
+        knob.Position = UDim2.fromScale(p, 0.5)
+        v.Text = fmt(Cfg[key])
+    end
+    bind(key, refresh); refresh()
+
+    local function updateFromX(x)
+        local rel = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+        local val = mn + rel * (mx - mn)
+        val = math.floor(val / step + 0.5) * step
+        val = tonumber(string.format("%.3f", math.clamp(val, mn, mx)))
+        if val ~= Cfg[key] then Set(key, val) end
+    end
+
+    hit.InputBegan:Connect(function(i)
+        if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then return end
+        local sf = row:FindFirstAncestorOfClass("ScrollingFrame")
+        if sf then sf.ScrollingEnabled = false end
+        updateFromX(i.Position.X)
+        local c, e
+        c = UIS.InputChanged:Connect(function(m)
+            if m.UserInputType == Enum.UserInputType.MouseMovement or m.UserInputType == Enum.UserInputType.Touch then
+                updateFromX(m.Position.X)
+            end
+        end)
+        e = i.Changed:Connect(function()
+            if i.UserInputState == Enum.UserInputState.End then
+                if sf then sf.ScrollingEnabled = true end
+                c:Disconnect(); e:Disconnect()
+            end
+        end)
+    end)
+    return row
+end
+
+local function Dropdown(page, label, key, options)
+    order += 1
+    local holder = new("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = order}, page)
+    new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, holder)
+    local head = Row(holder, 40, "TextButton"); head.LayoutOrder = 1
+    local l = Label(head, label, 14)
+    l.Position = UDim2.fromOffset(12, 0); l.Size = UDim2.new(0.5, -12, 1, 0)
+    local val = Label(head, "", 14, "accent", Enum.TextXAlignment.Right)
+    val.Position = UDim2.new(0.5, 0, 0, 0); val.Size = UDim2.new(0.5, -34, 1, 0)
+    local arrow = Label(head, "v", 14, "sub", Enum.TextXAlignment.Center, Enum.Font.GothamBold)
+    arrow.AnchorPoint = Vector2.new(1, 0); arrow.Position = UDim2.new(1, -6, 0, 0); arrow.Size = UDim2.new(0, 20, 1, 0)
+
+    local opts = new("Frame", {Size = UDim2.new(1, -16, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false, LayoutOrder = 2}, holder)
+    new("UIListLayout", {Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder}, opts)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 16)}, opts)
+
+    local optLabels = {}
+    local function refresh()
+        val.Text = tostring(Cfg[key])
+        for name, lb in pairs(optLabels) do
+            tween(lb, {TextColor3 = (Cfg[key] == name) and T().accent or T().text}, 0.15)
+        end
+    end
+    for i, name in ipairs(options) do
+        local ob = Row(opts, 34, "TextButton"); ob.LayoutOrder = i
+        local ol = Label(ob, name, 13)
+        ol.Position = UDim2.fromOffset(12, 0); ol.Size = UDim2.new(1, -24, 1, 0)
+        optLabels[name] = ol
+        ob.Activated:Connect(function()
+            opts.Visible = false; arrow.Text = "v"
+            Set(key, name)
+        end)
+    end
+    bind(key, refresh); refresh()
+    head.Activated:Connect(function()
+        opts.Visible = not opts.Visible
+        arrow.Text = opts.Visible and "^" or "v"
+    end)
+    return holder
+end
+
+local function Button(page, text, cb)
+    local b = Row(page, 38, "TextButton")
+    local l = Label(b, text, 14, "accent", Enum.TextXAlignment.Center, Enum.Font.GothamBold)
+    l.Size = UDim2.fromScale(1, 1)
+    b.Activated:Connect(cb)
+    return b
+end
+
+local function Info(page, text)
+    order += 1
+    local l = Label(page, text, 12, "sub")
+    l.Size = UDim2.new(1, 0, 0, 30); l.LayoutOrder = order
+    l.TextWrapped = true; l.TextTruncate = Enum.TextTruncate.None
+    l.TextYAlignment = Enum.TextYAlignment.Top
+    return l
+end
+
+---------------------------------------------------------------------
+-- Núcleo do ESP
+---------------------------------------------------------------------
+local PlayerESP, PlayerConns = {}, {}
+local ItemESP, itemCount, ItemConn = {}, 0, nil
+
+local function espColor(plr)
+    if Cfg.TeamColor and plr and plr.Team then return plr.TeamColor.Color end
+    return ColorOptions[Cfg.ESPColor] or T().accent
+end
+
+local function newBillboard(adornee, offset)
+    local bb = new("BillboardGui", {
+        Name = "ESPTag", AlwaysOnTop = true, Size = UDim2.fromOffset(200, 50),
+        StudsOffset = offset, LightInfluence = 0, ResetOnSpawn = false, Enabled = false, Adornee = adornee,
+    }, ESPFolder)
+    local lb = new("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+        TextSize = 14, TextStrokeTransparency = 0.4, TextWrapped = true,
+    }, bb)
+    return bb, lb
+end
+
+local function compose(showName, name, showDist, dist)
+    local parts = {}
+    if showName then table.insert(parts, name) end
+    if showDist then table.insert(parts, "[" .. math.floor(dist) .. " st]") end
+    if #parts == 0 then return "" end
+    return table.concat(parts, "\n")
+end
+
+local function destroyPlayerESP(plr)
+    local e = PlayerESP[plr]
+    if e then
+        if e.hl then e.hl:Destroy() end
+        if e.bb then e.bb:Destroy() end
+        PlayerESP[plr] = nil
+    end
+end
+
+local function buildPlayerESP(plr, char)
+    destroyPlayerESP(plr)
+    local head = char:WaitForChild("Head", 5)
+    if not head or not char.Parent then return end
+    local hl = new("Highlight", {
+        Adornee = char, FillTransparency = Cfg.FillTrans, DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Enabled = false,
+    }, ESPFolder)
+    local bb, lb = newBillboard(head, Vector3.new(0, 2.6, 0))
+    PlayerESP[plr] = {hl = hl, bb = bb, label = lb, char = char}
+end
+
+local function trackPlayer(plr)
+    if plr == LP then return end
+    PlayerConns[plr] = plr.CharacterAdded:Connect(function(c) task.spawn(buildPlayerESP, plr, c) end)
+    if plr.Character then task.spawn(buildPlayerESP, plr, plr.Character) end
+end
+
+local function untrackPlayer(plr)
+    destroyPlayerESP(plr)
+    if PlayerConns[plr] then PlayerConns[plr]:Disconnect(); PlayerConns[plr] = nil end
+end
+
+-- Itens
+local function filterAllows(kind)
+    local f = Cfg.ItemFilter
+    return f == "Todos" or (f == "Ferramentas" and kind == "Tool") or (f == "Interagíveis" and kind == "Prompt")
+end
+
+local function ownedTool(t)
+    local p = t.Parent
+    return p == nil or p:IsA("Backpack") or (p:IsA("Model") and p:FindFirstChildOfClass("Humanoid") ~= nil)
+end
+
+local function addItem(inst)
+    if ItemESP[inst] or itemCount >= MAX_ITEMS then return end
+    local kind, adornee, name
+    if inst:IsA("Tool") then
+        kind = "Tool"
+        if ownedTool(inst) then return end
+        adornee = inst:FindFirstChild("Handle") or inst:FindFirstChildWhichIsA("BasePart", true)
+        name = inst.Name
+    elseif inst:IsA("ProximityPrompt") then
+        kind = "Prompt"
+        local par = inst.Parent
+        if par and par:IsA("Attachment") then par = par.Parent end
+        if not (par and par:IsA("BasePart")) then return end
+        local m = par:FindFirstAncestorOfClass("Model")
+        if m and Players:GetPlayerFromCharacter(m) then return end
+        adornee = par
+        name = (inst.ObjectText ~= "" and inst.ObjectText) or (inst.ActionText ~= "" and inst.ActionText) or par.Name
+    else
+        return
+    end
+    if not adornee or not filterAllows(kind) then return end
+    local bb, lb = newBillboard(adornee, Vector3.new(0, 1.2, 0))
+    ItemESP[inst] = {bb = bb, label = lb, adornee = adornee, name = name, kind = kind}
+    itemCount += 1
+end
+
+local function clearItems()
+    for _, e in pairs(ItemESP) do e.bb:Destroy() end
+    table.clear(ItemESP); itemCount = 0
+end
+
+local function refreshItems()
+    clearItems()
+    if ItemConn then ItemConn:Disconnect(); ItemConn = nil end
+    if not Cfg.ItemESP then return end
+    ItemConn = Workspace.DescendantAdded:Connect(function(d) task.defer(addItem, d) end)
+    task.spawn(function()
+        local n = 0
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if not Cfg.ItemESP or unloaded then return end
+            addItem(d)
+            n += 1
+            if n % 400 == 0 then task.wait() end
+        end
+    end)
+end
+
+local function getOrigin()
+    local c = LP.Character
+    local r = c and c:FindFirstChild("HumanoidRootPart")
+    if r then return r.Position end
+    local cam = Workspace.CurrentCamera
+    return cam and cam.CFrame.Position or Vector3.zero
+end
+
+local function updateESP()
+    local origin = getOrigin()
+    for plr, e in pairs(PlayerESP) do
+        local char = e.char
+        local hrp = char and char.Parent and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local show = (hrp ~= nil) and hum ~= nil and hum.Health > 0
+        local dist = 0
+        if show then
+            dist = (hrp.Position - origin).Magnitude
+            if dist > Cfg.MaxDist then show = false end
+            if Hidden[plr.UserId] then show = false end
+            if Focus and Focus ~= plr.UserId then show = false end
+            if Cfg.TeamCheck and plr.Team and plr.Team == LP.Team then show = false end
+        end
+        local col = espColor(plr)
+        e.hl.Enabled = show and Cfg.PlayerESP
+        e.hl.FillColor = col; e.hl.OutlineColor = col
+        e.hl.FillTransparency = Cfg.FillTrans
+        local txt = show and compose(Cfg.PlayerESP and Cfg.ShowNames, plr.DisplayName, Cfg.DistanceESP, dist) or ""
+        e.bb.Enabled = show and txt ~= ""
+        e.label.Text = txt; e.label.TextColor3 = col; e.label.TextSize = Cfg.TextSize
+    end
+    for inst, e in pairs(ItemESP) do
+        local ad = e.adornee
+        if (not inst:IsDescendantOf(Workspace)) or (not ad:IsDescendantOf(Workspace)) or (e.kind == "Tool" and ownedTool(inst)) then
+            e.bb:Destroy(); ItemESP[inst] = nil; itemCount -= 1
+        else
+            local dist = (ad.Position - origin).Magnitude
+            local show = Cfg.ItemESP and dist <= Cfg.MaxDist
+            local txt = show and compose(Cfg.ShowNames, e.name, Cfg.DistanceESP, dist) or ""
+            if show and txt == "" then txt = "•" end
+            e.bb.Enabled = show
+            e.label.Text = txt; e.label.TextColor3 = espColor(nil); e.label.TextSize = Cfg.TextSize
+        end
+    end
+end
+
+---------------------------------------------------------------------
+-- Abas
+---------------------------------------------------------------------
+local pageESP     = NewTab("ESP")
+local pagePlayers = NewTab("Jogadores")
+local pageUI      = NewTab("Interface")
+
+local espAll = {
+    {"Ligar todos os ESP", function() for _, k in ipairs({"PlayerESP", "DistanceESP", "ItemESP"}) do Set(k, true) end end},
+    {"Desligar todos os ESP", function() for _, k in ipairs({"PlayerESP", "DistanceESP", "ItemESP"}) do Set(k, false) end end},
+}
+
+-- ESP
+Toggle(pageESP, "Player ESP", "PlayerESP", espAll)
+Toggle(pageESP, "Distance ESP", "DistanceESP", espAll)
+Toggle(pageESP, "Item ESP", "ItemESP", espAll)
+Dropdown(pageESP, "Filtro de itens", "ItemFilter", FilterNames)
+Toggle(pageESP, "Mostrar nomes", "ShowNames")
+Toggle(pageESP, "Ignorar meu time", "TeamCheck")
+Toggle(pageESP, "Usar cor do time", "TeamColor")
+Dropdown(pageESP, "Cor do ESP", "ESPColor", ColorNames)
+Slider(pageESP, "Distância máxima", "MaxDist", 100, 5000, 50, function(v) return v .. " st" end)
+Slider(pageESP, "Transparência do preenchimento", "FillTrans", 0, 1, 0.05, function(v) return string.format("%.2f", v) end)
+Slider(pageESP, "Tamanho do texto", "TextSize", 10, 22, 1, function(v) return tostring(v) end)
+
+-- Jogadores
+local PlayerRows = {}
+local rebuildPlayers
+
+Button(pagePlayers, "Limpar filtros (foco / ocultos)", function()
+    Hidden = {}; Focus = nil
+    rebuildPlayers()
+    Toast("Filtros limpos")
+end)
+Info(pagePlayers, "Toque em um jogador para abrir o menu: focar, ocultar do ESP ou copiar o nome.")
+
+rebuildPlayers = function()
+    for _, r in pairs(PlayerRows) do r.btn:Destroy() end
+    table.clear(PlayerRows)
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do if p ~= LP then table.insert(list, p) end end
+    table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+    if #list == 0 then
+        local f = Row(pagePlayers, 38); f.LayoutOrder = 1000
+        local l = Label(f, "Nenhum outro jogador no servidor.", 13, "sub", Enum.TextXAlignment.Center)
+        l.Size = UDim2.fromScale(1, 1)
+        PlayerRows.empty = {btn = f}
+        return
+    end
+    for i, plr in ipairs(list) do
+        local btn = Row(pagePlayers, 38, "TextButton"); btn.LayoutOrder = 1000 + i
+        local status = (Hidden[plr.UserId] and "  (oculto)") or (Focus == plr.UserId and "  (foco)") or ""
+        local nm = Label(btn, plr.DisplayName .. " @" .. plr.Name .. status, 13)
+        nm.Position = UDim2.fromOffset(12, 0); nm.Size = UDim2.new(1, -92, 1, 0)
+        local dl = Label(btn, "-", 13, "accent", Enum.TextXAlignment.Right)
+        dl.AnchorPoint = Vector2.new(1, 0); dl.Position = UDim2.new(1, -10, 0, 0); dl.Size = UDim2.new(0, 70, 1, 0)
+        PlayerRows[plr] = {btn = btn, dist = dl}
+        btn.Activated:Connect(function()
+            openCtx(btn, {
+                {Hidden[plr.UserId] and "Mostrar no ESP" or "Ocultar do ESP", function()
+                    Hidden[plr.UserId] = (not Hidden[plr.UserId]) or nil
+                    rebuildPlayers()
+                end},
+                {Focus == plr.UserId and "Remover foco" or "Focar só este", function()
+                    Focus = (Focus ~= plr.UserId) and plr.UserId or nil
+                    rebuildPlayers()
+                end},
+                {"Copiar nome", function()
+                    if setclipboard then setclipboard(plr.Name); Toast("Nome copiado: " .. plr.Name)
+                    else Toast("setclipboard indisponível neste executor") end
+                end},
+            })
+        end)
+    end
+    applyLarge()
+end
+
+local function updateList()
+    local origin = getOrigin()
+    for plr, r in pairs(PlayerRows) do
+        if typeof(plr) == "Instance" and r.dist then
+            local c = plr.Character
+            local hrp = c and c:FindFirstChild("HumanoidRootPart")
+            r.dist.Text = hrp and (math.floor((hrp.Position - origin).Magnitude) .. " st") or "-"
+        end
+    end
+end
+
+-- Interface
+Slider(pageUI, "UI Scale", "Scale", 0.6, 1.5, 0.05, function(v) return string.format("%.2fx", v) end)
+Toggle(pageUI, "Large Buttons", "Large")
+Toggle(pageUI, "Mobile Navigation (barra inferior)", "NavBottom")
+Dropdown(pageUI, "Tema", "Theme", ThemeNames)
+Button(pageUI, "Próximo tema", function()
+    local idx = table.find(ThemeNames, Cfg.Theme) or 1
+    Set("Theme", ThemeNames[idx % #ThemeNames + 1])
+end)
+Button(pageUI, "Restaurar interface", function()
+    for _, k in ipairs({"Scale", "Large", "NavBottom", "Theme"}) do Set(k, Defaults[k]) end
+    Toast("Interface restaurada")
+end)
+Info(pageUI, "Segure (toque longo) ou clique com o botão direito em um interruptor para abrir o menu de contexto. RightShift mostra/esconde o painel no PC.")
+
+---------------------------------------------------------------------
+-- Hooks de configuração
+---------------------------------------------------------------------
+Hooks.Theme      = function(v) applyTheme(v) end
+Hooks.Scale      = function(v) UIScaleObj.Scale = v; ctxScale.Scale = v end
+Hooks.Large      = function() applyLarge(); layoutNav() end
+Hooks.NavBottom  = function() layoutNav() end
+Hooks.ItemESP    = function() refreshItems() end
+Hooks.ItemFilter = function() refreshItems() end
+
+---------------------------------------------------------------------
+-- Arrastar janela / botão flutuante / abrir-fechar
+---------------------------------------------------------------------
+local function makeDraggable(handle, target)
+    local state = {moved = false}
+    local dragging, dragStart, startPos
+    handle.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; state.moved = false
+            dragStart = i.Position; startPos = target.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    On(UIS.InputChanged, function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            if d.Magnitude > 6 then state.moved = true end
+            if state.moved then
+                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            end
+        end
+    end)
+    return state
+end
+makeDraggable(Top, Main)
+
+local FloatBtn = new("TextButton", {
+    Text = "A", Font = Enum.Font.GothamBold, TextSize = 20, TextColor3 = Color3.new(1, 1, 1),
+    Size = UDim2.fromOffset(44, 44), Position = UDim2.new(0, 12, 0.5, -22), BorderSizePixel = 0,
+    AutoButtonColor = true, ZIndex = 5,
+}, Gui)
+th(FloatBtn, "BackgroundColor3", "accent")
+corner(FloatBtn, 22)
+local floatState = makeDraggable(FloatBtn, FloatBtn)
+
+local visible = true
+local function setVisible(v)
+    visible = v
+    if v then
+        Main.Visible = true
+        tween(Main, {GroupTransparency = 0}, 0.25)
+    else
+        closeCtx()
+        tween(Main, {GroupTransparency = 1}, 0.25)
+        task.delay(0.27, function() if not visible then Main.Visible = false end end)
+    end
+end
+
+FloatBtn.Activated:Connect(function()
+    if floatState.moved then return end
+    setVisible(not visible)
+end)
+MinBtn.Activated:Connect(function() setVisible(false) end)
+
+local function Unload()
+    if unloaded then return end
+    unloaded = true
+    for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
+    if ItemConn then pcall(function() ItemConn:Disconnect() end) end
+    for _, c in pairs(PlayerConns) do pcall(function() c:Disconnect() end) end
+    pcall(function() ESPFolder:Destroy() end)
+    pcall(function() Gui:Destroy() end)
+    if ENV.AzurePanelUnload == Unload then ENV.AzurePanelUnload = nil end
+end
+ENV.AzurePanelUnload = Unload
+
+CloseBtn.Activated:Connect(function()
+    tween(Main, {GroupTransparency = 1}, 0.2)
+    task.delay(0.22, Unload)
+end)
+
+On(UIS.InputBegan, function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.RightShift then setVisible(not visible) end
+end)
+
+---------------------------------------------------------------------
+-- Inicialização
+---------------------------------------------------------------------
+On(Players.PlayerAdded, function(p) trackPlayer(p); task.defer(rebuildPlayers) end)
+On(Players.PlayerRemoving, function(p)
+    untrackPlayer(p)
+    Hidden[p.UserId] = nil
+    if Focus == p.UserId then Focus = nil end
+    task.defer(rebuildPlayers)
+end)
+for _, p in ipairs(Players:GetPlayers()) do trackPlayer(p) end
+
+local acc, acc2 = 0, 0
+On(RunService.Heartbeat, function(dt)
+    acc += dt
+    if acc < 0.1 then return end
+    acc = 0
+    pcall(updateESP)
+    acc2 += 0.1
+    if acc2 >= 0.5 then acc2 = 0; pcall(updateList) end
+end)
+
+applyLarge()
+layoutNav()
+rebuildPlayers()
+selectTab("ESP")
+setVisible(true)
+Toast("Azure ESP Hub carregado")
